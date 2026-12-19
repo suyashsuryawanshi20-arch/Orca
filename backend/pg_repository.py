@@ -104,11 +104,10 @@ class PostgresRlsSessionManager:
                 self.verified_role = assert_postgres_rls_role(conn)
             with conn.cursor() as cur:
                 cur.execute("SELECT set_config('app.current_user_id', %s, true)", (user_id,))
-                try:
-                    yield cur
-                finally:
-                    # Explicit tenant context scrub before returning/closing (defense in depth).
-                    cur.execute("SELECT set_config('app.current_user_id', '', true)")
+                yield cur
+                # Only scrub on normal exit; on exception, rollback clears both aborted
+                # transaction state and transaction-local `set_config(..., true)` cleanly.
+                cur.execute("SELECT set_config('app.current_user_id', '', true)")
             conn.commit()
         except Exception:
             conn.rollback()
@@ -233,6 +232,8 @@ class PostgresOrcaRepository:
             raise InvalidRefreshTokenError("Invalid refresh token")
         user_id = str(owner_row[0])
 
+        pending_error: InvalidRefreshTokenError | None = None
+        new_raw = ""
         with self._sessions.tenant_cursor(user_id) as cur:
             cur.execute(
                 "SELECT id, device_id, family_id, expires_at, revoked_at "
@@ -241,34 +242,38 @@ class PostgresOrcaRepository:
             )
             row = cur.fetchone()
             if row is None:
-                raise InvalidRefreshTokenError("Invalid refresh token")
-            tok_id, row_device, family_id, expires_at, revoked_at = row
-            if revoked_at is not None:
-                cur.execute(
-                    "UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, %s) WHERE family_id = %s",
-                    (current, family_id),
-                )
-                raise InvalidRefreshTokenError("Refresh token reused; family revoked")
-            if row_device != device_id:
-                raise InvalidRefreshTokenError("Refresh token device mismatch")
-            if _as_dt(expires_at) <= current:
-                cur.execute("UPDATE refresh_tokens SET revoked_at = %s WHERE id = %s", (current, tok_id))
-                raise InvalidRefreshTokenError("Refresh token expired")
-
-            new_raw, new_hash = generate_refresh_token()
-            new_id = str(uuid.uuid4())
-            expires = current + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS)
-            cur.execute(
-                """
-                INSERT INTO refresh_tokens (id, user_id, device_id, family_id, token_hash, issued_at, expires_at, revoked_at, replaced_by_id)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL)
-                """,
-                (new_id, user_id, device_id, family_id, new_hash, current, expires),
-            )
-            cur.execute(
-                "UPDATE refresh_tokens SET revoked_at = %s, replaced_by_id = %s WHERE id = %s",
-                (current, new_id, tok_id),
-            )
+                pending_error = InvalidRefreshTokenError("Invalid refresh token")
+            else:
+                tok_id, row_device, family_id, expires_at, revoked_at = row
+                if revoked_at is not None:
+                    # Commit family revocation BEFORE raising InvalidRefreshTokenError!
+                    cur.execute(
+                        "UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, %s) WHERE family_id = %s",
+                        (current, family_id),
+                    )
+                    pending_error = InvalidRefreshTokenError("Refresh token reused; family revoked")
+                elif row_device != device_id:
+                    pending_error = InvalidRefreshTokenError("Refresh token device mismatch")
+                elif _as_dt(expires_at) <= current:
+                    cur.execute("UPDATE refresh_tokens SET revoked_at = %s WHERE id = %s", (current, tok_id))
+                    pending_error = InvalidRefreshTokenError("Refresh token expired")
+                else:
+                    new_raw, new_hash = generate_refresh_token()
+                    new_id = str(uuid.uuid4())
+                    expires = current + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS)
+                    cur.execute(
+                        """
+                        INSERT INTO refresh_tokens (id, user_id, device_id, family_id, token_hash, issued_at, expires_at, revoked_at, replaced_by_id)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, NULL)
+                        """,
+                        (new_id, user_id, device_id, family_id, new_hash, current, expires),
+                    )
+                    cur.execute(
+                        "UPDATE refresh_tokens SET revoked_at = %s, replaced_by_id = %s WHERE id = %s",
+                        (current, new_id, tok_id),
+                    )
+        if pending_error is not None:
+            raise pending_error
         return user_id, new_raw
 
     def revoke_refresh_token(self, raw_token: str, user_id: str, now: datetime | None = None) -> bool:
@@ -396,6 +401,7 @@ class PostgresOrcaRepository:
                 raise GrantRevokedError("Source grant is not active")
 
             captured_bounds_dict = payload.captured_bounds.model_dump() if payload.captured_bounds else None
+            pending_bounds_error: BoundsViolationError | None = None
             if kind == "desktop_window":
                 approved_rect = _as_json_obj(grant[1]) or _as_json_obj(src_rect)
                 if captured_bounds_dict is None or approved_rect is None:
@@ -409,8 +415,10 @@ class PostgresOrcaRepository:
                         metadata={"reason": "missing_bounds", "attested_by": "client"},
                         timestamp=current,
                     )
-                    raise BoundsViolationError("desktop_window extraction requires captured_bounds within approved rect")
-                if not is_bounds_within_rect(captured_bounds_dict, approved_rect):
+                    pending_bounds_error = BoundsViolationError(
+                        "desktop_window extraction requires captured_bounds within approved rect"
+                    )
+                elif not is_bounds_within_rect(captured_bounds_dict, approved_rect):
                     self._insert_audit(
                         cur,
                         user_id=user_id,
@@ -421,81 +429,86 @@ class PostgresOrcaRepository:
                         metadata={"reason": "outside_approved_rect", "attested_by": "client"},
                         timestamp=current,
                     )
-                    raise BoundsViolationError("captured_bounds exceeds approved window rect (C1b, client-attested)")
+                    pending_bounds_error = BoundsViolationError(
+                        "captured_bounds exceeds approved window rect (C1b, client-attested)"
+                    )
 
-            captured_dt = (payload.captured_at or current).astimezone(timezone.utc)
-            expires_dt = captured_dt + timedelta(days=retention_days)
-            confs = [s.ocr_confidence for s in payload.spans if s.ocr_confidence is not None]
-            avg_conf = (sum(confs) / len(confs)) if confs else None
-            extraction_id = str(uuid.uuid4())
-            cur.execute(
-                """
-                INSERT INTO extractions (id, user_id, source_id, extraction_text, ocr_engine, avg_confidence, captured_bounds, captured_at, expires_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)
-                """,
-                (
-                    extraction_id,
-                    user_id,
-                    source_id,
-                    payload.extraction_text,
-                    payload.ocr_engine,
-                    avg_conf,
-                    json.dumps(captured_bounds_dict) if captured_bounds_dict else None,
-                    captured_dt,
-                    expires_dt,
-                ),
-            )
-            stored_spans: list[dict[str, Any]] = []
-            for span in payload.spans:
-                span_id = str(uuid.uuid4())
-                bbox_dict = span.bbox.model_dump() if span.bbox else None
+            if pending_bounds_error is None:
+                captured_dt = (payload.captured_at or current).astimezone(timezone.utc)
+                expires_dt = captured_dt + timedelta(days=retention_days)
+                confs = [s.ocr_confidence for s in payload.spans if s.ocr_confidence is not None]
+                avg_conf = (sum(confs) / len(confs)) if confs else None
+                extraction_id = str(uuid.uuid4())
                 cur.execute(
                     """
-                    INSERT INTO spans (id, user_id, extraction_id, text, char_start, char_end, bbox, ocr_confidence)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                    INSERT INTO extractions (id, user_id, source_id, extraction_text, ocr_engine, avg_confidence, captured_bounds, captured_at, expires_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)
                     """,
                     (
-                        span_id,
-                        user_id,
                         extraction_id,
-                        span.text,
-                        span.char_start,
-                        span.char_end,
-                        json.dumps(bbox_dict) if bbox_dict else None,
-                        span.ocr_confidence,
+                        user_id,
+                        source_id,
+                        payload.extraction_text,
+                        payload.ocr_engine,
+                        avg_conf,
+                        json.dumps(captured_bounds_dict) if captured_bounds_dict else None,
+                        captured_dt,
+                        expires_dt,
                     ),
                 )
-                stored_spans.append(
-                    {
-                        "id": span_id,
-                        "text": span.text,
-                        "char_start": span.char_start,
-                        "char_end": span.char_end,
-                        "bbox": bbox_dict,
-                        "ocr_confidence": span.ocr_confidence,
-                    }
-                )
-            if captured_bounds_dict is not None:
+                stored_spans: list[dict[str, Any]] = []
+                for span in payload.spans:
+                    span_id = str(uuid.uuid4())
+                    bbox_dict = span.bbox.model_dump() if span.bbox else None
+                    cur.execute(
+                        """
+                        INSERT INTO spans (id, user_id, extraction_id, text, char_start, char_end, bbox, ocr_confidence)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                        """,
+                        (
+                            span_id,
+                            user_id,
+                            extraction_id,
+                            span.text,
+                            span.char_start,
+                            span.char_end,
+                            json.dumps(bbox_dict) if bbox_dict else None,
+                            span.ocr_confidence,
+                        ),
+                    )
+                    stored_spans.append(
+                        {
+                            "id": span_id,
+                            "text": span.text,
+                            "char_start": span.char_start,
+                            "char_end": span.char_end,
+                            "bbox": bbox_dict,
+                            "ocr_confidence": span.ocr_confidence,
+                        }
+                    )
+                if captured_bounds_dict is not None:
+                    self._insert_audit(
+                        cur,
+                        user_id=user_id,
+                        source_id=source_id,
+                        source_ref=source_id,
+                        event_type="capture_audit",
+                        captured_bounds=captured_bounds_dict,
+                        metadata={"kind": kind, "span_count": len(stored_spans), "attested_by": "client"},
+                        timestamp=captured_dt,
+                    )
                 self._insert_audit(
                     cur,
                     user_id=user_id,
                     source_id=source_id,
                     source_ref=source_id,
-                    event_type="capture_audit",
+                    event_type="extraction_stored",
                     captured_bounds=captured_bounds_dict,
-                    metadata={"kind": kind, "span_count": len(stored_spans), "attested_by": "client"},
+                    metadata={"extraction_id": extraction_id, "span_count": len(stored_spans)},
                     timestamp=captured_dt,
                 )
-            self._insert_audit(
-                cur,
-                user_id=user_id,
-                source_id=source_id,
-                source_ref=source_id,
-                event_type="extraction_stored",
-                captured_bounds=captured_bounds_dict,
-                metadata={"extraction_id": extraction_id, "span_count": len(stored_spans)},
-                timestamp=captured_dt,
-            )
+        if pending_bounds_error is not None:
+            raise pending_bounds_error
         log_security_event("extraction_stored", user_id=user_id, source_id=source_id, span_count=len(stored_spans))
         return {
             "id": extraction_id,

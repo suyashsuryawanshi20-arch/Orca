@@ -215,10 +215,18 @@ class Phase5SecurityRegressionTests(unittest.TestCase):
                 calls.append(("CLOSE", None))
 
         mgr = PostgresRlsSessionManager(FakeConn)
+        # Normal exit explicitly scrubs app.current_user_id before commit
+        with mgr.tenant_cursor("user_A"):
+            pass
+        self.assertIn(("SELECT set_config('app.current_user_id', '', true)", None), calls)
+        self.assertIn(("CLOSE", None), calls)
+
+        # Exception path rolls back immediately (no masking InFailedSqlTransaction query)
+        calls.clear()
         with self.assertRaises(RuntimeError):
             with mgr.tenant_cursor("user_A"):
                 raise RuntimeError("boom")
-        self.assertIn(("SELECT set_config('app.current_user_id', '', true)", None), calls)
+        self.assertNotIn(("SELECT set_config('app.current_user_id', '', true)", None), calls)
         self.assertIn(("ROLLBACK", None), calls)
         self.assertIn(("CLOSE", None), calls)
 

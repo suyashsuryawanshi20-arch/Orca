@@ -305,6 +305,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     spans,
     audit_events
 TO orca_app;
+REVOKE ALL ON FUNCTION list_retention_user_ids() FROM PUBLIC;
+REVOKE ALL ON FUNCTION lookup_refresh_token_owner(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION list_retention_user_ids() TO orca_app;
 GRANT EXECUTE ON FUNCTION lookup_refresh_token_owner(TEXT) TO orca_app;
 GRANT EXECUTE ON FUNCTION purge_expired_extractions(TIMESTAMPTZ) TO orca_app;
