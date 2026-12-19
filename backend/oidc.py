@@ -190,3 +190,84 @@ def validate_oidc_claims(
     if not isinstance(sub, str) or not sub.strip():
         raise OidcValidationError("OIDC subject claim missing")
     return {"sub": sub.strip(), "email": str(claims.get("email", "")).strip().lower()}
+
+
+@dataclass(frozen=True)
+class OidcConfig:
+    """Environment-driven OIDC configuration (fails closed if missing or non-HTTPS)."""
+
+    issuer: str
+    client_id: str
+    authorization_endpoint: str
+    token_endpoint: str
+    jwks_uri: str
+    allowed_redirect_uris: frozenset[str]
+
+    @classmethod
+    def from_env(cls, env: dict[str, str] | None = None) -> "OidcConfig":
+        import os
+
+        source = env if env is not None else dict(os.environ)
+        issuer = source.get("ORCA_OIDC_ISSUER", "").strip().rstrip("/")
+        client_id = source.get("ORCA_OIDC_CLIENT_ID", "").strip()
+        auth_ep = source.get("ORCA_OIDC_AUTH_ENDPOINT", "").strip()
+        token_ep = source.get("ORCA_OIDC_TOKEN_ENDPOINT", "").strip()
+        jwks_uri = source.get("ORCA_OIDC_JWKS_URI", "").strip()
+        raw_redirects = source.get("ORCA_OIDC_REDIRECT_URIS", "").strip()
+        redirects = frozenset(r.strip() for r in raw_redirects.split(",") if r.strip())
+
+        if not all((issuer, client_id, auth_ep, token_ep, jwks_uri)) or not redirects:
+            raise OidcValidationError("Missing required ORCA_OIDC_* environment variables")
+        for label, url in (
+            ("issuer", issuer),
+            ("authorization_endpoint", auth_ep),
+            ("token_endpoint", token_ep),
+            ("jwks_uri", jwks_uri),
+        ):
+            if not _is_https_or_loopback(url):
+                raise OidcValidationError(f"OIDC {label} must use HTTPS (or loopback HTTP in local dev)")
+        for uri in redirects:
+            if not _is_https_or_loopback(uri):
+                raise OidcValidationError("All ORCA_OIDC_REDIRECT_URIS must use HTTPS (or loopback HTTP)")
+        return cls(
+            issuer=issuer,
+            client_id=client_id,
+            authorization_endpoint=auth_ep,
+            token_endpoint=token_ep,
+            jwks_uri=jwks_uri,
+            allowed_redirect_uris=redirects,
+        )
+
+
+class JwksCache:
+    """TTL-cached JWKS lookup with forced refresh on unknown `kid` (supports key rotation)."""
+
+    def __init__(self, fetcher: Any, ttl_seconds: int = 3600) -> None:
+        self._fetcher = fetcher
+        self._ttl_seconds = ttl_seconds
+        self._lock = threading.Lock()
+        self._keys_by_kid: dict[str, dict[str, Any]] = {}
+        self._fetched_at: float = 0.0
+
+    def _refresh(self, now: float) -> None:
+        doc = self._fetcher() or {}
+        keys = doc.get("keys", [])
+        self._keys_by_kid = {str(k["kid"]): k for k in keys if isinstance(k, dict) and k.get("kid")}
+        self._fetched_at = now
+
+    def get_key(self, kid: str, now: float | None = None) -> dict[str, Any]:
+        if not kid:
+            raise OidcValidationError("OIDC token missing key id (kid)")
+        current = float(now if now is not None else time.time())
+        with self._lock:
+            stale = (current - self._fetched_at) >= self._ttl_seconds
+            if stale or not self._keys_by_kid:
+                self._refresh(current)
+            key = self._keys_by_kid.get(kid)
+            if key is None:
+                # Key rotation: force one immediate refresh before rejecting.
+                self._refresh(current)
+                key = self._keys_by_kid.get(kid)
+            if key is None:
+                raise OidcValidationError(f"Unknown OIDC signing key id: {kid}")
+            return dict(key)

@@ -69,16 +69,32 @@ from backend.security import assert_postgres_rls_role
 _ALLOWED_TEXT_EXTENSIONS = frozenset({".txt", ".md", ".csv", ".json", ".log"})
 
 
+def create_repository_from_env() -> tuple[Any, bool]:
+    """Explicit environment-based repository factory (fail-closed for Postgres)."""
+    backend_kind = os.environ.get("ORCA_DB_BACKEND", "sqlite").strip().lower()
+    if backend_kind == "sqlite":
+        return OrcaRepository(os.environ.get("ORCA_DB_PATH", ":memory:")), True
+    if backend_kind == "postgres":
+        from backend.pg_repository import PostgresOrcaRepository, build_psycopg_conn_factory
+
+        dsn = os.environ.get("ORCA_POSTGRES_DSN", "")
+        pg_repo = PostgresOrcaRepository(build_psycopg_conn_factory(dsn))
+        return pg_repo, True
+    raise RuntimeError(f"Unsupported ORCA_DB_BACKEND '{backend_kind}'. Expected 'sqlite' or 'postgres'.")
+
+
 def create_app(
-    repo: OrcaRepository | None = None,
+    repo: Any | None = None,
     auth_secret: str | None = None,
     device_store: DeviceFlowStore | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
     postgres_conn_factory: Callable[[], Any] | None = None,
     local_login_enabled: bool | None = None,
 ) -> FastAPI:
-    owns_repo = repo is None
-    db_instance = repo if repo is not None else OrcaRepository(os.environ.get("ORCA_DB_PATH", ":memory:"))
+    if repo is None:
+        db_instance, owns_repo = create_repository_from_env()
+    else:
+        db_instance, owns_repo = repo, False
     allow_local_login = (
         local_login_enabled
         if local_login_enabled is not None
@@ -94,6 +110,8 @@ def create_app(
                 assert_postgres_rls_role(pg_conn)
             finally:
                 pg_conn.close()
+        elif hasattr(db_instance, "verify_startup_role"):
+            db_instance.verify_startup_role()
         try:
             yield
         finally:

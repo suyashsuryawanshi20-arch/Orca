@@ -267,6 +267,17 @@ AS $$
     SELECT DISTINCT p.user_id FROM user_retention_policies p;
 $$;
 
+-- Narrow SECURITY DEFINER helper so `/v1/auth/refresh` (which has no active Bearer JWT)
+-- can resolve the owning `user_id` from a SHA-256 token hash before entering RLS scope.
+CREATE OR REPLACE FUNCTION lookup_refresh_token_owner(p_token_hash TEXT)
+RETURNS TEXT
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT user_id FROM refresh_tokens WHERE token_hash = p_token_hash LIMIT 1;
+$$;
+
 -- Retention strategy (no BYPASSRLS, no weakened RLS policies):
 -- Scheduled retention jobs call `list_retention_user_ids()`, then in a separate
 -- transaction per user set `app.current_user_id` with bound
@@ -295,6 +306,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     audit_events
 TO orca_app;
 GRANT EXECUTE ON FUNCTION list_retention_user_ids() TO orca_app;
+GRANT EXECUTE ON FUNCTION lookup_refresh_token_owner(TEXT) TO orca_app;
 GRANT EXECUTE ON FUNCTION purge_expired_extractions(TIMESTAMPTZ) TO orca_app;
 GRANT EXECUTE ON FUNCTION purge_expired_audit_events(TIMESTAMPTZ) TO orca_app;
 GRANT EXECUTE ON FUNCTION purge_account(TEXT) TO orca_app;

@@ -1,0 +1,20 @@
+; ORCA Staging PgBouncer Configuration Template
+; Transaction-mode pooling is safe with ORCA ONLY because:
+;   1. `app.current_user_id` uses `set_config(..., true)` (transaction-local)
+;   2. `PostgresRlsSessionManager.tenant_cursor()` explicitly scrubs it to '' in `finally`
+;   3. Database role `orca_api` is non-superuser, non-owner, NOBYPASSRLS (member of `orca_app`)
+
+[databases]
+orca = host=postgres port=5432 dbname=orca
+
+[pgbouncer]
+listen_addr = 0.0.0.0
+listen_port = 6432
+auth_type = scram-sha-256
+auth_file = /etc/pgbouncer/userlist.txt
+pool_mode = transaction
+server_reset_query = DISCARD ALL
+max_client_conn = 500
+default_pool_size = 20
+reserve_pool_size = 5
+ignore_startup_parameters = extra_float_digits

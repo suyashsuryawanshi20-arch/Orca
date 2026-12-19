@@ -1,0 +1,17 @@
+# ORCA Staging Reverse Proxy Template (Caddy — automatic TLS 1.3)
+# Replace staging.orca.example.com with your real staging hostname before deploying.
+
+staging.orca.example.com {
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        -Server
+    }
+
+    reverse_proxy orca-api:8000 {
+        health_uri /readyz
+        health_interval 15s
+    }
+}
