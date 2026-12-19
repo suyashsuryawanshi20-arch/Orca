@@ -1,6 +1,6 @@
 # ORCA Phase 5.2 — `Cargo.lock` Verification
 
-## Current Status: **COMMITTED — PENDING `--locked` CI VERIFICATION**
+## Current Status: **VERIFIED (user-confirmed green `--locked` CI on `bc8f078`)**
 
 - **Artifact retrieved:** Extracted `Cargo.lock` from the user-uploaded `orca-cargo-lock.zip` GitHub Actions artifact to `companion/src-tauri/Cargo.lock`.
   - Archive SHA-256: `2E0328A09074D57945894FF7C1004A5276A7281A6B5AC5B625CEF40678EA543D`
@@ -12,9 +12,10 @@
   - Package sources audited: zero git, path, or alternative-registry dependencies.
 - **Checked `.gitignore`:** `git check-ignore -v companion/src-tauri/Cargo.lock` matched `.gitignore:7:!companion/src-tauri/Cargo.lock` (explicitly tracked).
 - **Checked security gate:** `python scripts/ci_grep_gate.py` passed (`0` matches).
-- **Remaining verification step:** `cargo` is not installed locally, so `cargo metadata --locked`, `cargo check --locked`, and `cargo test --locked` are **IMPLEMENTED BUT NOT VERIFIED** until the next `windows-tauri-rust` CI run completes green on GitHub Actions.
+- **CI verification:** User confirmed all 4 GitHub Actions jobs for **`bc8f078`** are **green**, including `windows-tauri-rust` (which runs the `--locked` branch — `cargo metadata --locked`, `cargo check --locked`, `cargo test --locked` — whenever `companion/src-tauri/Cargo.lock` is present). Raw Actions run ID/logs were not independently fetched locally because `gh` CLI is not installed on this host.
+- **Note:** Local `cargo` is not installed, so `--locked` verification rests on GitHub Actions rather than a local run.
 
 ## Verification Checklist
-1. Push commit pinning `companion/src-tauri/Cargo.lock` to `origin/main`.
-2. Open the resulting workflow run at https://github.com/suyashsuryawanshi20-arch/Orca/actions.
-3. Confirm `windows-tauri-rust` runs the `--locked` branch (`cargo metadata --locked`, `cargo check --locked`, `cargo test --locked`) and exits green.
+1. [x] Push commit pinning `companion/src-tauri/Cargo.lock` to `origin/main` (`bc8f078`).
+2. [x] Confirm all 4 CI jobs on `bc8f078` are green (user-confirmed at https://github.com/suyashsuryawanshi20-arch/Orca/actions).
+3. [ ] Optional archival: record the specific Actions run ID/URL when next viewing the run summary.

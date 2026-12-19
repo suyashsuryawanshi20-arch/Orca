@@ -15,5 +15,7 @@ All 4 tests execute against **real PostgreSQL 16 Alpine** in GitHub Actions (`ba
 
 ## Status Summary
 - Prior schema RLS CI run (`4010dd8`, run `50486195587`): **VERIFIED** (green).
-- New full `PostgresOrcaRepository` CRUD + concurrency live test: **IMPLEMENTED BUT NOT VERIFIED** (queued for the Phase 5.2 GitHub Actions run).
+- Run `24c43f0` (#10): First 3 live Postgres RLS tests passed in pasted log; test #4 failed at `tests/test_postgres_rls.py:279` (`InvalidRefreshTokenError not raised`) because raising inside `tenant_cursor()` rolled back the refresh-token family revocation.
+- Fix in `b700110`: Committed refresh-token family revocations and `capture_rejected_bounds` audit rows before raising, scrubbed tenant context on normal exit only (no `InFailedSqlTransaction` masking), and added `REVOKE ALL ... FROM PUBLIC;` on both `SECURITY DEFINER` functions in `db/001_schema.sql`.
+- CI run for **`bc8f078`** (`backend-and-postgres-rls`, `ORCA_REQUIRE_POSTGRES=1`): **USER-CONFIRMED GREEN** (all 4 live Postgres tests executed; raw run ID/logs not independently fetched locally without `gh` CLI).
 - Local live Postgres execution: **BLOCKED** (no native Postgres/Docker/`psycopg` installed on this Windows host).
