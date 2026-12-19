@@ -116,6 +116,16 @@ def create_app(
     def get_rate_limiter() -> SlidingWindowRateLimiter:
         return app.state.rate_limiter
 
+    @app.get("/healthz", include_in_schema=False)
+    def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/readyz", include_in_schema=False)
+    def readyz(db: OrcaRepository = Depends(get_repo)) -> dict[str, object]:
+        # Lightweight DB probe; exposes zero user data or secrets.
+        db.get_retention_policy("__readyz_probe__")
+        return {"status": "ready", "mode": "read_only"}
+
     @app.post("/v1/auth/session", response_model=LocalSessionResponse)
     def create_local_session(
         payload: LocalSessionRequest,
