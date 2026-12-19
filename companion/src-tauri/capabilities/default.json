@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "default",
+  "description": "Least-privilege Tauri v2 capability for ORCA Phase 1.5 (read-only, no fs/shell/http plugin grants at startup).",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:default"
+  ]
+}

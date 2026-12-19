@@ -1,0 +1,6 @@
+{
+  "name": "orca-desktop-companion-ui",
+  "version": "0.1.5",
+  "private": true,
+  "description": "ORCA Phase 1.5b Tauri v2 renderer assets. Rust (src-tauri/) is the single source of truth."
+}

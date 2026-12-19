@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
+  <title>ORCA Companion — Phase 1.5b (Tauri v2, Read-Only)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 20px; background: #0f172a; color: #e2e8f0; }
+    .banner { padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-weight: 600; }
+    .idle { background: #1e293b; color: #94a3b8; }
+    .capturing { background: #991b1b; color: #fef2f2; }
+    .error { background: #9a3412; color: #fff7ed; }
+    .card { background: #1e293b; border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+    button { background: #2563eb; color: white; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; margin-right: 6px; }
+    button.revoke { background: #dc2626; }
+    .row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid #334155; }
+  </style>
+</head>
+<body>
+  <div id="indicator" class="banner idle">Indicator: Idle (not capturing)</div>
+  <div class="card">
+    <h3>Active Window Grants (Revocable)</h3>
+    <div id="grants"></div>
+  </div>
+  <div class="card">
+    <h3>Open Windows (Metadata Only — No Pixels Read)</h3>
+    <button id="refresh">Refresh Window List</button>
+    <div id="windows"></div>
+  </div>
+  <script>
+    const tauri = window.__TAURI__;
+    const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
+    const indicatorEl = document.getElementById("indicator");
+    const grantsEl = document.getElementById("grants");
+    const windowsEl = document.getElementById("windows");
+
+    function renderIndicator(snap) {
+      indicatorEl.className = "banner " + snap.state;
+      if (snap.state === "capturing") {
+        indicatorEl.textContent = "Indicator: CAPTURING WINDOW (" + snap.active_source_id + ")";
+      } else if (snap.state === "error") {
+        indicatorEl.textContent = "Indicator: CAPTURE ERROR (" + snap.last_error_code + ") — Acknowledge required";
+      } else {
+        indicatorEl.textContent = "Indicator: Idle (not capturing)";
+      }
+    }
+
+    // Native one-time gesture tokens are minted strictly in Rust (C2).
+    // Renderer never sends boolean `user_gesture` flags.
+    async function refresh() {
+      const [wins, grants, snap] = await Promise.all([
+        invoke("list_windows"),
+        invoke("list_grants"),
+        invoke("get_indicator"),
+      ]);
+      renderIndicator(snap);
+      grantsEl.textContent = "";
+      for (const g of grants) {
+        const row = document.createElement("div");
+        row.className = "row";
+        const label = document.createElement("span");
+        label.textContent = g.app_name + " — " + g.title + " [" + g.window_id + "]";
+        const actions = document.createElement("span");
+        const revBtn = document.createElement("button");
+        revBtn.textContent = "Revoke";
+        revBtn.className = "revoke";
+        revBtn.onclick = async () => { await invoke("revoke_window", { windowId: g.window_id }); refresh(); };
+        actions.append(revBtn);
+        row.append(label, actions);
+        grantsEl.append(row);
+      }
+      windowsEl.textContent = "";
+      for (const w of wins) {
+        const row = document.createElement("div");
+        row.className = "row";
+        const label = document.createElement("span");
+        label.textContent = w.app_name + " — " + w.title + " (" + w.rect.width + "x" + w.rect.height + ")";
+        row.append(label);
+        windowsEl.append(row);
+      }
+    }
+
+    document.getElementById("refresh").onclick = refresh;
+    if (tauri && tauri.event && tauri.event.listen) {
+      tauri.event.listen("orca://indicator-changed", (evt) => renderIndicator(evt.payload));
+    }
+    refresh();
+  </script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+[package]
+name = "orca-companion"
+version = "0.1.5"
+description = "ORCA Phase 1.5b Tauri v2 desktop companion (Rust source of truth, window-only capture, read-only)"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+zeroize = "1.8"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+rand = "0.8"
+keyring = { version = "3", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+] }
+
+# Platform-specific window-level-only capture & local OCR bindings are gated
+# behind explicit feature flags and never enabled silently at install (C1a / D1 / D2).
+[features]
+default = []
+os-keychain = ["dep:keyring"]
+native-capture-windows = ["dep:windows"]
+native-capture-macos = []

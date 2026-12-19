@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ORCA Web Console — Phase 1.5b (Read-Only)</title>
+  <link rel="stylesheet" href="/console/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>ORCA Web Console</h1>
+      <p class="subtitle">Phase 1.5b &middot; Read-only management &middot; Zero browser capture APIs &middot; Desktop capture stays in Tauri</p>
+    </div>
+    <div id="auth-status" class="badge badge-muted">Signed out</div>
+  </header>
+
+  <main class="layout">
+    <section class="card" id="auth-card">
+      <h2>Session (In-Memory Bearer Token)</h2>
+      <p class="hint">Token is kept in JS memory only (never stored in localStorage or cookies).</p>
+      <div class="row">
+        <input id="token-input" type="password" placeholder="Paste 15-min Bearer access JWT" autocomplete="off" />
+        <button id="connect-btn" type="button">Connect</button>
+        <button id="signout-btn" type="button" class="btn-secondary">Sign Out</button>
+      </div>
+      <div id="status-banner" class="banner" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card" id="device-card">
+      <h2>Approve Desktop Companion (RFC 8628 Device Flow)</h2>
+      <p class="hint">Always look up the code first and verify the device ID and request time before confirming.</p>
+      <div class="row">
+        <input id="user-code-input" type="text" maxlength="9" placeholder="XXXX-XXXX" autocomplete="off" />
+        <button id="lookup-device-btn" type="button" class="btn-secondary">Look Up Device</button>
+      </div>
+      <div id="device-details" class="device-details"></div>
+      <div class="row">
+        <button id="approve-device-btn" type="button" disabled>Confirm &amp; Approve</button>
+        <button id="deny-device-btn" type="button" class="btn-danger">Deny</button>
+      </div>
+      <p id="device-result" class="hint"></p>
+    </section>
+
+    <section class="card" id="sources-card">
+      <div class="section-head">
+        <h2>Authorized Sources</h2>
+        <button id="refresh-sources-btn" type="button" class="btn-secondary">Refresh</button>
+      </div>
+      <div id="sources-list" class="list"></div>
+    </section>
+
+    <section class="card" id="detail-card">
+      <h2>Source Detail &amp; Untrusted Content Viewer</h2>
+      <p class="hint">All extracted text is rendered strictly as inert text inside &lt;untrusted_content&gt; boundaries (C7).</p>
+      <div id="source-detail"></div>
+    </section>
+
+    <section class="card" id="retention-card">
+      <h2>Retention &amp; Hard Delete (D4)</h2>
+      <div class="row">
+        <label for="retention-days">Extraction retention (days)</label>
+        <input id="retention-days" type="number" min="1" max="3650" value="30" />
+        <label for="audit-days">Audit retention (days)</label>
+        <input id="audit-days" type="number" min="30" max="3650" value="365" />
+        <button id="save-retention-btn" type="button">Save Policy</button>
+      </div>
+      <p id="retention-meta" class="hint"></p>
+      <hr />
+      <p class="hint">Irreversible: type <code>DELETE MY ACCOUNT</code> (requires token issued within last 5 minutes).</p>
+      <div class="row">
+        <input id="delete-account-confirm" type="text" placeholder="DELETE MY ACCOUNT" autocomplete="off" />
+        <button id="delete-account-btn" type="button" class="btn-danger">Hard-Delete Entire Account</button>
+      </div>
+    </section>
+
+    <section class="card" id="audit-card">
+      <div class="section-head">
+        <h2>Audit Events <span class="badge badge-warn">CLIENT-ATTESTED</span></h2>
+        <button id="refresh-audit-btn" type="button" class="btn-secondary">Refresh</button>
+      </div>
+      <p class="hint">Content-free log: <code>source_ref</code> is UUID-only (no titles, URLs, or text). Bounds are client-attested (C1b).</p>
+      <div id="audit-list" class="list"></div>
+    </section>
+  </main>
+
+  <script src="/console/static/app.js"></script>
+</body>
+</html>
