@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 companion/src-tauri/target/
+!companion/src-tauri/Cargo.lock
 *.db
 *.sqlite
 *.sqlite3

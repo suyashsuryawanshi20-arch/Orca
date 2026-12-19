@@ -69,8 +69,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo check --manifest-path companion/src-tauri/Cargo.toml --features native-capture-windows
-      - run: cargo test --manifest-path companion/src-tauri/Cargo.toml --features native-capture-windows
+      - name: Check & test Rust companion (uses --locked once Cargo.lock is committed)
+        shell: bash
+        run: |
+          if [ -f companion/src-tauri/Cargo.lock ]; then
+            cargo metadata --manifest-path companion/src-tauri/Cargo.toml --locked --format-version 1 > /dev/null
+            cargo check --manifest-path companion/src-tauri/Cargo.toml --features native-capture-windows --locked
+            cargo test --manifest-path companion/src-tauri/Cargo.toml --features native-capture-windows --locked
+          else
+            echo "NOTE: Cargo.lock not yet committed; run without --locked and upload artifact."
+            cargo check --manifest-path companion/src-tauri/Cargo.toml --features native-capture-windows
+            cargo test --manifest-path companion/src-tauri/Cargo.toml --features native-capture-windows
+          fi
       - name: Upload generated Cargo.lock for pinning
         uses: actions/upload-artifact@v4
         with:

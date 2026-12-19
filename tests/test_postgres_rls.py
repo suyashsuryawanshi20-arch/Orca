@@ -20,11 +20,15 @@ import sys
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
+import threading
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from backend.models import ExtractRequest, SourceSyncItem
+from backend.pg_repository import PostgresOrcaRepository
+from backend.repository import InvalidRefreshTokenError
 from backend.security import assert_postgres_rls_role
 
 try:
@@ -221,6 +225,93 @@ class PostgresRlsTests(unittest.TestCase):
             self.assertEqual(cur.fetchone()[0], 1)
             cur.execute("SELECT purge_account(%s)", (self.user_b,))
         self.conn.commit()
+
+    def test_postgres_orca_repository_full_crud_concurrency_and_token_lookup(self) -> None:
+        """Exercises real PostgresOrcaRepository under non-superuser role `orca_app`."""
+        def _app_conn() -> object:
+            c = psycopg.connect(DSN, autocommit=False)
+            with c.cursor() as cur:
+                cur.execute("SET LOCAL ROLE orca_app")
+            return c
+
+        repo = PostgresOrcaRepository(_app_conn)
+        self.assertEqual(repo.verify_startup_role(), "orca_app")
+
+        try:
+            # 1. Retention CRUD
+            pol = repo.set_retention_policy(self.user_a, 14, audit_retention_days=180)
+            self.assertEqual(pol["retention_days"], 14)
+            self.assertEqual(pol["audit_retention_days"], 180)
+            self.assertEqual(repo.get_retention_policy(self.user_b)["retention_days"], 30)
+
+            # 2. Source sync, extraction create/retrieve, and cross-user isolation
+            src_a = repo.sync_sources(
+                self.user_a,
+                [SourceSyncItem(external_id="PG-A1", kind="browser_tab", title="User A Tab")],
+            )[0]
+            src_b = repo.sync_sources(
+                self.user_b,
+                [SourceSyncItem(external_id="PG-B1", kind="browser_tab", title="User B Secret")],
+            )[0]
+            repo.store_extraction(
+                self.user_a,
+                src_a["id"],
+                ExtractRequest(extraction_text="Alpha secret 111", spans=[]),
+            )
+            repo.store_extraction(
+                self.user_b,
+                src_b["id"],
+                ExtractRequest(extraction_text="Beta secret 222", spans=[]),
+            )
+            self.assertIsNone(repo.get_source_detail(self.user_a, src_b["id"]))
+            self.assertIsNone(repo.get_source_detail(self.user_b, src_a["id"]))
+            self.assertFalse(repo.delete_source(self.user_a, src_b["id"]))
+            self.assertEqual([s["id"] for s in repo.list_sources(self.user_a)], [src_a["id"]])
+            self.assertEqual([s["id"] for s in repo.list_sources(self.user_b)], [src_b["id"]])
+
+            # 3. Refresh token creation, lookup_refresh_token_owner, rotation & reuse revocation
+            rt1 = repo.create_refresh_token(self.user_a, "dev-pg")
+            owner, rt2 = repo.rotate_refresh_token(rt1, "dev-pg")
+            self.assertEqual(owner, self.user_a)
+            self.assertNotEqual(rt1, rt2)
+            with self.assertRaises(InvalidRefreshTokenError):
+                repo.rotate_refresh_token(rt1, "dev-pg")
+            with self.assertRaises(InvalidRefreshTokenError):
+                repo.rotate_refresh_token(rt2, "dev-pg")
+
+            # 4. Concurrent multi-threaded access must never leak across users
+            errors: list[Exception] = []
+
+            def _worker(uid: str, expected_id: str, forbidden_id: str) -> None:
+                try:
+                    for _ in range(5):
+                        ids = [s["id"] for s in repo.list_sources(uid)]
+                        assert expected_id in ids and forbidden_id not in ids
+                        assert repo.get_source_detail(uid, forbidden_id) is None
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [
+                threading.Thread(target=_worker, args=(self.user_a, src_a["id"], src_b["id"])),
+                threading.Thread(target=_worker, args=(self.user_b, src_b["id"], src_a["id"])),
+                threading.Thread(target=_worker, args=(self.user_a, src_a["id"], src_b["id"])),
+                threading.Thread(target=_worker, args=(self.user_b, src_b["id"], src_a["id"])),
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(errors, [], f"Concurrent RLS leakage errors: {errors}")
+
+            # 5. File import, delete_source, and audit UUID check
+            imp = repo.import_text_file(self.user_a, "note.txt", "Postgres note line")
+            self.assertEqual(imp["ocr_engine"], "plain_text_import")
+            self.assertTrue(repo.delete_source(self.user_a, src_a["id"]))
+            self.assertIsNone(repo.get_source_detail(self.user_a, src_a["id"]))
+            self.assertTrue(repo.list_audit_events(self.user_a))
+        finally:
+            repo.purge_account(self.user_a)
+            repo.purge_account(self.user_b)
 
 
 if __name__ == "__main__":
