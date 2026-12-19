@@ -116,6 +116,20 @@ def create_app(
     def get_rate_limiter() -> SlidingWindowRateLimiter:
         return app.state.rate_limiter
 
+    # Global response hardening headers (no wildcard CORS, no sniffing, no framing, no caching).
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next: Callable[[Request], Any]) -> Response:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Cache-Control", "no-store")
+        if os.environ.get("ORCA_ENABLE_HSTS") == "1":
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+        return response
+
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
@@ -129,8 +143,10 @@ def create_app(
     @app.post("/v1/auth/session", response_model=LocalSessionResponse)
     def create_local_session(
         payload: LocalSessionRequest,
+        request: Request,
         secret: str = Depends(get_auth_secret),
         db: OrcaRepository = Depends(get_repo),
+        limiter: SlidingWindowRateLimiter = Depends(get_rate_limiter),
     ) -> dict[str, object]:
         """Local/demo sign-in (fails closed 403 unless ORCA_ENABLE_LOCAL_LOGIN=1)."""
         if not app.state.local_login_enabled:
@@ -138,6 +154,9 @@ def create_app(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Local sign-in is disabled; use OIDC / RFC 8628 device flow",
             )
+        ip = request.client.host if request.client else "unknown"
+        if not limiter.allow(f"local_session:{ip}"):
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
         normalized = payload.email.strip().lower()
         user_id = "usr_" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
         access_token = issue_access_token(user_id=user_id, secret=secret, device_id=payload.device_id)
@@ -414,9 +433,14 @@ def create_app(
     @app.post("/v1/ask", response_model=AskResponse)
     def ask_orca(
         payload: AskRequest,
+        request: Request,
         user_id: str = Depends(get_current_user_id),
         db: OrcaRepository = Depends(get_repo),
+        limiter: SlidingWindowRateLimiter = Depends(get_rate_limiter),
     ) -> dict[str, object]:
+        ip = request.client.host if request.client else "unknown"
+        if not limiter.allow(f"ask:{user_id}:{ip}"):
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Rate limit exceeded")
         corpus = db.list_active_corpus(user_id=user_id)
         return answer_from_corpus(
             question=payload.question,

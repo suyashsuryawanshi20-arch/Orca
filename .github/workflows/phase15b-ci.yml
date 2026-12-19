@@ -1,4 +1,4 @@
-name: ORCA Phase 1.5b CI
+name: ORCA Phase 1.5b-5 CI
 
 on:
   push:
@@ -14,6 +14,25 @@ jobs:
           python-version: "3.13"
       - run: python scripts/ci_grep_gate.py
       - run: python -m unittest tests/test_ci_gate.py -v
+
+  security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install fastapi uvicorn httpx "PyJWT>=2.9,<3" bandit pip-audit
+      - name: Static security analysis (Bandit)
+        run: bandit -r backend/ -ll -ii
+      - name: Python dependency vulnerability check (pip-audit)
+        run: pip-audit --progress-spinner off
+      - name: Docker build & non-root user check
+        run: |
+          docker build -t orca-api:ci .
+          test "$(docker inspect --format '{{.Config.User}}' orca-api:ci)" = "orca"
+      - name: Phase 5 adversarial security tests
+        run: python -m unittest tests/test_phase5_security.py -v
 
   backend-and-postgres-rls:
     runs-on: ubuntu-latest
@@ -43,7 +62,7 @@ jobs:
       - run: pip install fastapi uvicorn httpx "PyJWT>=2.9,<3" "psycopg[binary]>=3.2"
       - run: psql "$ORCA_POSTGRES_DSN" -v ON_ERROR_STOP=1 -f db/001_schema.sql
       - run: psql "$ORCA_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c "GRANT orca_app TO orca_admin;"
-      - run: python -m unittest tests/test_backend.py tests/test_console.py tests/test_phase2_qa.py tests/test_office_and_patterns.py tests/test_phase4_prod.py tests/test_postgres_rls.py -v
+      - run: python -m unittest tests/test_backend.py tests/test_console.py tests/test_phase2_qa.py tests/test_office_and_patterns.py tests/test_phase4_prod.py tests/test_phase5_security.py tests/test_postgres_rls.py -v
 
   windows-tauri-rust:
     runs-on: windows-latest

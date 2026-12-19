@@ -52,11 +52,31 @@
     };
   }
 
+  function isAllowedBackendUrl(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol === "https:") return true;
+      if (
+        parsed.protocol === "http:" &&
+        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1")
+      ) {
+        return true;
+      }
+      return false;
+    } catch (_err) {
+      return false;
+    }
+  }
+
   captureBtn.addEventListener("click", async () => {
     const baseUrl = backendInput.value.trim().replace(/\/+$/, "");
     const token = tokenInput.value.trim();
     if (!baseUrl || !token) {
       setStatus("Enter backend URL and 15-min Bearer token first.");
+      return;
+    }
+    if (!isAllowedBackendUrl(baseUrl)) {
+      setStatus("Refusing insecure URL: use https:// (or loopback http://127.0.0.1).");
       return;
     }
     setStatus("Reading active tab...");

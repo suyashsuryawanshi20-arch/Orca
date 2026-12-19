@@ -248,16 +248,41 @@ pub mod windows_native {
             unsafe { d3d_context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
                 .map_err(|e| e.to_string())?;
 
+            // RAII Unmap guard so the staging texture is always unmapped even on error/panic.
+            struct MapGuard<'a> {
+                ctx: &'a windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+                tex: &'a ID3D11Texture2D,
+            }
+            impl<'a> Drop for MapGuard<'a> {
+                fn drop(&mut self) {
+                    unsafe { self.ctx.Unmap(self.tex, 0) };
+                }
+            }
+            let _map_guard = MapGuard {
+                ctx: &d3d_context,
+                tex: &staging,
+            };
+
+            const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024; // 64 MiB cap (DoS defense)
             let width = content_size.Width.max(0) as usize;
             let height = content_size.Height.max(0) as usize;
-            let row_bytes = width * 4;
-            let mut pixels = Zeroizing::new(Vec::with_capacity(row_bytes * height));
+            let row_bytes = width.checked_mul(4).ok_or("FRAME_SIZE_OVERFLOW")?;
+            let total_bytes = row_bytes.checked_mul(height).ok_or("FRAME_SIZE_OVERFLOW")?;
+            if total_bytes == 0 || total_bytes > MAX_FRAME_BYTES {
+                return Err("FRAME_SIZE_OUT_OF_RANGE".into());
+            }
+            let pitch = mapped.RowPitch as usize;
+            if pitch < row_bytes {
+                return Err("INVALID_ROW_PITCH".into());
+            }
+            let mut pixels = Zeroizing::new(Vec::with_capacity(total_bytes));
             for y in 0..height {
-                let row_ptr = unsafe { (mapped.pData as *const u8).add(y * mapped.RowPitch as usize) };
+                let row_offset = y.checked_mul(pitch).ok_or("FRAME_PITCH_OVERFLOW")?;
+                let row_ptr = unsafe { (mapped.pData as *const u8).add(row_offset) };
                 let row_slice = unsafe { std::slice::from_raw_parts(row_ptr, row_bytes) };
                 pixels.extend_from_slice(row_slice);
             }
-            unsafe { d3d_context.Unmap(&staging, 0) };
+            drop(_map_guard);
             // Explicit drop of `_wgc_guard` closes session & frame pool immediately (also runs on error).
             drop(_wgc_guard);
 

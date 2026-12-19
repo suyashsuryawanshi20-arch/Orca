@@ -53,9 +53,14 @@ def is_bounds_within_rect(captured: dict[str, int | float], approved: dict[str, 
 
 
 def log_security_event(event: str, **fields: Any) -> None:
-    """Structured metadata-only logger. NEVER accepts extracted text or raw bytes."""
-    forbidden_keys = {"text", "extraction_text", "content", "raw_bytes", "screenshot", "image", "buffer", "body"}
-    sanitized = {k: v for k, v in fields.items() if k not in forbidden_keys}
+    """Structured metadata-only logger. NEVER accepts extracted text, raw bytes, or secrets."""
+    forbidden_keys = {
+        "text", "extraction_text", "content", "raw_bytes", "screenshot", "image",
+        "buffer", "body", "authorization", "token", "access_token", "refresh_token",
+        "device_code", "user_code", "password", "secret", "api_key", "email",
+        "title", "quote",
+    }
+    sanitized = {k: v for k, v in fields.items() if k.lower() not in forbidden_keys}
     logger.info("event=%s %s", event, " ".join(f"{k}={sanitized[k]!r}" for k in sorted(sanitized)))
 
 
