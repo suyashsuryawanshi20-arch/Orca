@@ -15,9 +15,11 @@ import csv
 import io
 import re
 import zipfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
+
+from defusedxml import ElementTree as SafeET
+from defusedxml.common import DefusedXmlException
 
 MAX_COMPRESSED_BYTES = 5 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024
@@ -39,13 +41,13 @@ class OfficeParseError(ValueError):
     """Raised when an Office document is malformed, macro-enabled, or unsafe."""
 
 
-def _safe_xml(data: bytes) -> ET.Element:
+def _safe_xml(data: bytes) -> Any:
     if _UNSAFE_XML_RE.search(data):
         raise OfficeParseError("Unsafe XML declaration (DOCTYPE/ENTITY) rejected (XXE defense)")
     try:
-        return ET.fromstring(data)
-    except ET.ParseError as exc:
-        raise OfficeParseError(f"Malformed Office XML: {exc}") from exc
+        return SafeET.fromstring(data)
+    except (DefusedXmlException, SafeET.ParseError) as exc:
+        raise OfficeParseError(f"Malformed or unsafe Office XML: {exc}") from exc
 
 
 def _open_safe_zip(raw_bytes: bytes) -> zipfile.ZipFile:

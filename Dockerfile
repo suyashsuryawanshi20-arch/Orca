@@ -12,7 +12,8 @@ RUN pip install --no-cache-dir \
     "uvicorn[standard]>=0.30" \
     "pydantic>=2.9" \
     "PyJWT>=2.9,<3" \
-    "psycopg[binary]>=3.2"
+    "psycopg[binary]>=3.2" \
+    "defusedxml>=0.7.1"
 
 COPY --chown=orca:orca backend/ backend/
 COPY --chown=orca:orca app/ app/

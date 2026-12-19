@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install fastapi uvicorn httpx "PyJWT>=2.9,<3" bandit pip-audit
+      - run: pip install fastapi uvicorn httpx "PyJWT>=2.9,<3" "defusedxml>=0.7.1" bandit pip-audit
       - name: Static security analysis (Bandit)
         run: bandit -r backend/ -ll -ii
       - name: Python dependency vulnerability check (pip-audit)
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install fastapi uvicorn httpx "PyJWT>=2.9,<3" "psycopg[binary]>=3.2"
+      - run: pip install fastapi uvicorn httpx "PyJWT>=2.9,<3" "psycopg[binary]>=3.2" "defusedxml>=0.7.1"
       - run: psql "$ORCA_POSTGRES_DSN" -v ON_ERROR_STOP=1 -f db/001_schema.sql
       - run: psql "$ORCA_POSTGRES_DSN" -v ON_ERROR_STOP=1 -c "GRANT orca_app TO orca_admin;"
       - run: python -m unittest tests/test_backend.py tests/test_console.py tests/test_phase2_qa.py tests/test_office_and_patterns.py tests/test_phase4_prod.py tests/test_phase5_security.py tests/test_phase51.py tests/test_postgres_rls.py -v
