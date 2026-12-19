@@ -60,7 +60,7 @@ ALLOWLISTED_CAPTURE_APIS: list[tuple[str, str]] = [
 COMPILED_FORBIDDEN = [(name, re.compile(expr, re.IGNORECASE)) for name, expr in FORBIDDEN_PATTERNS]
 COMPILED_ALLOWLISTED = [(name, re.compile(expr)) for name, expr in ALLOWLISTED_CAPTURE_APIS]
 
-SCAN_DIRS = ("backend", "companion", "console", "db", "extension")
+SCAN_DIRS = ("app", "backend", "companion", "console", "db", "extension")
 SCAN_SUFFIXES = {".py", ".mjs", ".js", ".ts", ".tsx", ".rs", ".sql", ".html", ".json", ".toml", ".css"}
 EXCLUDED_PARTS = {"node_modules", "__pycache__", ".git", ".venv", "dist", "build", "target"}
 
@@ -95,7 +95,12 @@ def scan_text(text: str, rel_path: str) -> list[dict[str, object]]:
                         "snippet": line.strip()[:160],
                     }
                 )
-        if normalized_rel.startswith("console/") or normalized_rel.startswith("companion/renderer/"):
+        if (
+            normalized_rel.startswith("app/")
+            or normalized_rel.startswith("console/")
+            or normalized_rel.startswith("companion/renderer/")
+            or normalized_rel.startswith("extension/")
+        ):
             for name, regex in COMPILED_CONSOLE_BANS:
                 if regex.search(line):
                     findings.append(

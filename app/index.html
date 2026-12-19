@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ORCA — Private Read-Only AI Assistant</title>
+  <link rel="stylesheet" href="/app/static/styles.css" />
+</head>
+<body>
+  <!-- Friendly Sign-In Screen (shown when signed out) -->
+  <div id="signin-view" class="signin-shell">
+    <div class="signin-card">
+      <div class="brand-mark">ORCA</div>
+      <h1>Your private, read-only AI workspace</h1>
+      <p class="muted">
+        ORCA answers questions <strong>only</strong> from sources you explicitly approve
+        (browser tabs, desktop windows, and files). Every answer includes exact citations,
+        and ORCA never clicks, sends, or changes anything on your behalf.
+      </p>
+      <form id="signin-form" class="signin-form">
+        <label for="signin-name">Your name</label>
+        <input id="signin-name" type="text" placeholder="Alex" value="Alex" maxlength="128" required />
+        <label for="signin-email">Email (local workspace ID)</label>
+        <input id="signin-email" type="email" placeholder="alex@example.com" value="alex@example.com" maxlength="256" required />
+        <button id="signin-submit" type="submit" class="btn-primary btn-lg">Open ORCA Workspace</button>
+      </form>
+      <p id="signin-error" class="error-text" role="alert"></p>
+      <div class="signin-footer">
+        <span class="pill pill-safe">Read-Only</span>
+        <span class="pill pill-safe">Zero Full-Screen Capture</span>
+        <span class="pill pill-safe">Memory-Only Session</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main 3-Pane Workspace (shown after sign-in) -->
+  <div id="workspace-view" class="workspace hidden">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <div class="brand-row">
+          <span class="brand-mark-sm">ORCA</span>
+          <span class="pill pill-safe">Read-Only</span>
+        </div>
+        <div id="user-badge" class="user-label"></div>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="seed-demo-btn" type="button" class="btn-primary">Load Sample Sources</button>
+        <label for="file-upload-input" class="btn-secondary file-label">Import Text File</label>
+        <input id="file-upload-input" type="file" accept=".txt,.md,.csv,.json,.log" class="hidden" />
+      </div>
+
+      <div class="sidebar-section-head">
+        <span>Your Approved Sources</span>
+        <span id="source-count" class="count-badge">0</span>
+      </div>
+      <div id="sources-list" class="sources-list"></div>
+
+      <div class="sidebar-footer">
+        <a href="/console" class="sidebar-link">Security &amp; Admin Console</a>
+        <button id="signout-btn" type="button" class="btn-ghost">Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="chat-panel">
+      <header class="chat-header">
+        <div>
+          <h2>Ask ORCA</h2>
+          <p class="muted-sm">Grounded answers strictly from your approved sources with exact citations.</p>
+        </div>
+        <div id="status-pill" class="pill pill-muted">Ready</div>
+      </header>
+
+      <div id="toast-bar" class="toast hidden" role="status" aria-live="polite"></div>
+
+      <div id="chat-messages" class="chat-messages">
+        <div class="welcome-card">
+          <h3>Try asking a question</h3>
+          <p class="muted-sm">Click <strong>Load Sample Sources</strong> on the left, then tap any prompt below:</p>
+          <div class="prompt-chips">
+            <button type="button" class="chip" data-question="When is Project Atlas launching?">When is Project Atlas launching?</button>
+            <button type="button" class="chip" data-question="What budget did Priya approve?">What budget did Priya approve?</button>
+            <button type="button" class="chip" data-question="When does the vendor contract renew?">When does the vendor contract renew?</button>
+            <button type="button" class="chip" data-question="What is Q3 Revenue?">What is Q3 Revenue? (low OCR)</button>
+            <button type="button" class="chip" data-question="Show Invoice 8841">Show Invoice 8841 (injection test)</button>
+            <button type="button" class="chip" data-question="What are the senior engineer salary bands?">Salary bands? (abstention test)</button>
+          </div>
+        </div>
+      </div>
+
+      <form id="ask-form" class="ask-bar">
+        <input id="question-input" type="text" placeholder="Ask anything about your approved tabs, windows, or files..." autocomplete="off" maxlength="1000" />
+        <button id="ask-btn" type="submit" class="btn-primary">Ask</button>
+      </form>
+    </main>
+
+    <aside class="inspector">
+      <div class="inspector-head">
+        <h3>Citation Inspector</h3>
+        <button id="close-inspector-btn" type="button" class="btn-ghost btn-sm">Clear</button>
+      </div>
+      <div id="inspector-body" class="inspector-body">
+        <p class="muted-sm">Select any source or click a citation pill inside an answer to inspect the exact quoted text inside its untrusted-data boundary.</p>
+      </div>
+    </aside>
+  </div>
+
+  <script src="/app/static/app.js"></script>
+</body>
+</html>

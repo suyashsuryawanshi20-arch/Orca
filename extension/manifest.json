@@ -1,13 +1,17 @@
 {
   "manifest_version": 3,
   "name": "ORCA Read-Only Companion",
-  "version": "0.1.5",
-  "description": "Phase 1.5 permission-locked Chrome MV3 manifest stub (read-only, user-gesture only). No Phase 2 extraction code.",
+  "version": "0.2.0",
+  "description": "User-gesture-only read-only tab extractor for ORCA. Zero auto-scraping, zero background reads.",
   "permissions": [
     "tabs",
     "activeTab",
     "scripting",
     "storage",
     "identity"
-  ]
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ORCA — Capture this tab"
+  }
 }

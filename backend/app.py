@@ -5,6 +5,8 @@ Run with: `uvicorn backend.app:create_app --factory`
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import pathlib
 import time
@@ -26,6 +28,8 @@ from backend.auth import (
 )
 from backend.models import (
     AccountDeleteRequest,
+    AskRequest,
+    AskResponse,
     AuditEventResponse,
     DeviceCodeRequest,
     DeviceCodeResponse,
@@ -35,14 +39,19 @@ from backend.models import (
     DeviceVerifyRequest,
     ExtractionResponse,
     ExtractRequest,
+    ImportFileRequest,
+    LocalSessionRequest,
+    LocalSessionResponse,
     RefreshTokenRequest,
     RetentionPolicyRequest,
     RetentionPolicyResponse,
     RevokeTokenRequest,
     SourceDetailResponse,
     SourceResponse,
+    SourceSyncItem,
     SourcesSyncRequest,
 )
+from backend.qa import answer_from_corpus, build_line_spans
 from backend.repository import (
     BoundsViolationError,
     DesktopFileNotImplementedError,
@@ -52,6 +61,8 @@ from backend.repository import (
 )
 from backend.security import assert_postgres_rls_role
 
+_ALLOWED_TEXT_EXTENSIONS = frozenset({".txt", ".md", ".csv", ".json", ".log"})
+
 
 def create_app(
     repo: OrcaRepository | None = None,
@@ -59,9 +70,15 @@ def create_app(
     device_store: DeviceFlowStore | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
     postgres_conn_factory: Callable[[], Any] | None = None,
+    local_login_enabled: bool | None = None,
 ) -> FastAPI:
     owns_repo = repo is None
     db_instance = repo if repo is not None else OrcaRepository(os.environ.get("ORCA_DB_PATH", ":memory:"))
+    allow_local_login = (
+        local_login_enabled
+        if local_login_enabled is not None
+        else os.environ.get("ORCA_ENABLE_LOCAL_LOGIN") == "1"
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -83,6 +100,7 @@ def create_app(
     app.state.auth_secret = auth_secret if auth_secret is not None else os.environ.get("ORCA_AUTH_SECRET", "")
     app.state.device_store = device_store or DeviceFlowStore()
     app.state.rate_limiter = rate_limiter or SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0)
+    app.state.local_login_enabled = allow_local_login
 
     def get_repo() -> OrcaRepository:
         return app.state.repo
@@ -92,6 +110,32 @@ def create_app(
 
     def get_rate_limiter() -> SlidingWindowRateLimiter:
         return app.state.rate_limiter
+
+    @app.post("/v1/auth/session", response_model=LocalSessionResponse)
+    def create_local_session(
+        payload: LocalSessionRequest,
+        secret: str = Depends(get_auth_secret),
+        db: OrcaRepository = Depends(get_repo),
+    ) -> dict[str, object]:
+        """Local/demo sign-in (fails closed 403 unless ORCA_ENABLE_LOCAL_LOGIN=1)."""
+        if not app.state.local_login_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Local sign-in is disabled; use OIDC / RFC 8628 device flow",
+            )
+        normalized = payload.email.strip().lower()
+        user_id = "usr_" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+        access_token = issue_access_token(user_id=user_id, secret=secret, device_id=payload.device_id)
+        refresh_token = db.create_refresh_token(user_id=user_id, device_id=payload.device_id)
+        return {
+            "user_id": user_id,
+            "display_name": payload.display_name.strip(),
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "bearer",
+            "expires_in": ACCESS_TOKEN_TTL_SECONDS,
+            "device_id": payload.device_id,
+        }
 
     @app.post("/v1/auth/device/code", response_model=DeviceCodeResponse)
     def device_start(
@@ -295,6 +339,94 @@ def create_app(
             audit_retention_days=payload.audit_retention_days,
         )
 
+    @app.post("/v1/sources/import-file", response_model=ExtractionResponse)
+    def import_file_source(
+        payload: ImportFileRequest,
+        user_id: str = Depends(get_current_user_id),
+        db: OrcaRepository = Depends(get_repo),
+    ) -> dict[str, object]:
+        ext = pathlib.Path(payload.filename).suffix.lower()
+        if ext not in _ALLOWED_TEXT_EXTENSIONS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported file extension '{ext}'. Allowed: {sorted(_ALLOWED_TEXT_EXTENSIONS)}",
+            )
+        if "\x00" in payload.content:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Binary content (NUL bytes) rejected; plain text only",
+            )
+        return db.import_text_file(
+            user_id=user_id,
+            filename=pathlib.Path(payload.filename).name,
+            content=payload.content,
+            external_id=payload.external_id,
+        )
+
+    @app.post("/v1/ask", response_model=AskResponse)
+    def ask_orca(
+        payload: AskRequest,
+        user_id: str = Depends(get_current_user_id),
+        db: OrcaRepository = Depends(get_repo),
+    ) -> dict[str, object]:
+        corpus = db.list_active_corpus(user_id=user_id)
+        return answer_from_corpus(
+            question=payload.question,
+            corpus_entries=corpus,
+            max_citations=payload.max_citations,
+        )
+
+    @app.post("/v1/demo/seed")
+    def seed_demo_fixtures(
+        user_id: str = Depends(get_current_user_id),
+        db: OrcaRepository = Depends(get_repo),
+    ) -> dict[str, object]:
+        if not app.state.local_login_enabled:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Demo seed disabled in production")
+        fixture_path = pathlib.Path(__file__).resolve().parent.parent / "fixtures" / "sample_sources.json"
+        raw_sources = json.loads(fixture_path.read_text(encoding="utf-8"))["sources"]
+        loaded = 0
+        for item in raw_sources:
+            # Never load another user's fixture (S6 belongs to user_B!).
+            if item.get("owner") and item["owner"] != user_id:
+                continue
+            sid = item["id"]
+            kind = item["kind"]
+            if kind == "desktop_file":
+                db.import_text_file(
+                    user_id=user_id,
+                    filename="vendor-contract.txt",
+                    content=item["text"],
+                    external_id=sid,
+                )
+                loaded += 1
+                continue
+            sync_item = SourceSyncItem(
+                external_id=sid,
+                kind=kind,
+                title=f"{item.get('app', kind)} — {sid}",
+                app_name=item.get("app"),
+                window_id=f"demo-hwnd-{sid}" if kind == "desktop_window" else None,
+                approved_rect={"x": 0, "y": 0, "width": 1200, "height": 800} if kind == "desktop_window" else None,
+                granted=True,
+            )
+            synced = db.sync_sources(user_id=user_id, items=[sync_item])[0]
+            spans = build_line_spans(item["text"], ocr_confidence=item.get("ocr_confidence"))
+            captured_at = datetime.fromisoformat(item["captured_at"].replace("Z", "+00:00")) if item.get("captured_at") else None
+            db.store_extraction(
+                user_id=user_id,
+                source_id=synced["id"],
+                payload=ExtractRequest(
+                    extraction_text=item["text"],
+                    spans=spans,
+                    ocr_engine="demo_local_ocr" if kind == "desktop_window" else None,
+                    captured_bounds={"x": 0, "y": 0, "width": 1200, "height": 800} if kind == "desktop_window" else None,
+                    captured_at=captured_at,
+                ),
+            )
+            loaded += 1
+        return {"loaded": loaded}
+
     @app.get("/v1/audit", response_model=list[AuditEventResponse])
     def list_audit(
         user_id: str = Depends(get_current_user_id),
@@ -302,9 +434,8 @@ def create_app(
     ) -> list[dict[str, object]]:
         return db.list_audit_events(user_id=user_id)
 
-    # Read-only ORCA Web Console (Option 1): ZERO capture APIs, strict CSP, no inline scripts/styles.
-    console_dir = pathlib.Path(__file__).resolve().parent.parent / "console"
-    console_headers = {
+    # Shared strict security headers (zero inline scripts/styles, zero framing, no referrer).
+    strict_ui_headers = {
         "Content-Security-Policy": (
             "default-src 'self'; script-src 'self'; style-src 'self'; "
             "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -315,10 +446,31 @@ def create_app(
         "Cache-Control": "no-store",
     }
 
+    # Main user-facing ORCA Read-Only Workspace App served at `/`
+    webapp_dir = pathlib.Path(__file__).resolve().parent.parent / "app"
+
+    @app.get("/", include_in_schema=False)
+    def webapp_index() -> FileResponse:
+        return FileResponse(webapp_dir / "index.html", media_type="text/html", headers=strict_ui_headers)
+
+    @app.get("/app/static/{asset_name}", include_in_schema=False)
+    def webapp_static(asset_name: str) -> FileResponse:
+        allowed_assets = {
+            "app.js": "application/javascript",
+            "styles.css": "text/css",
+        }
+        media_type = allowed_assets.get(asset_name)
+        if media_type is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
+        return FileResponse(webapp_dir / "static" / asset_name, media_type=media_type, headers=strict_ui_headers)
+
+    # Read-only ORCA Admin / Security Console served at `/console`
+    console_dir = pathlib.Path(__file__).resolve().parent.parent / "console"
+
     @app.get("/console", include_in_schema=False)
     @app.get("/console/", include_in_schema=False)
     def console_index() -> FileResponse:
-        return FileResponse(console_dir / "index.html", media_type="text/html", headers=console_headers)
+        return FileResponse(console_dir / "index.html", media_type="text/html", headers=strict_ui_headers)
 
     @app.get("/console/static/{asset_name}", include_in_schema=False)
     def console_static(asset_name: str) -> FileResponse:
@@ -329,6 +481,6 @@ def create_app(
         media_type = allowed_assets.get(asset_name)
         if media_type is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found")
-        return FileResponse(console_dir / "static" / asset_name, media_type=media_type, headers=console_headers)
+        return FileResponse(console_dir / "static" / asset_name, media_type=media_type, headers=strict_ui_headers)
 
     return app

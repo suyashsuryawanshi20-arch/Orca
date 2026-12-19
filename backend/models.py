@@ -210,3 +210,59 @@ class RefreshTokenRequest(StrictModel):
 
 class RevokeTokenRequest(StrictModel):
     refresh_token: str = Field(min_length=24, max_length=256)
+
+
+class LocalSessionRequest(StrictModel):
+    email: str = Field(min_length=3, max_length=256)
+    display_name: str = Field(default="ORCA User", min_length=1, max_length=128)
+    device_id: str = Field(default="web-app", min_length=1, max_length=128)
+
+
+class LocalSessionResponse(StrictModel):
+    user_id: str
+    display_name: str
+    access_token: str
+    refresh_token: str
+    token_type: Literal["bearer"]
+    expires_in: int
+    device_id: str
+
+
+class ImportFileRequest(StrictModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content: str = Field(max_length=2_000_000)
+    external_id: str | None = Field(default=None, max_length=256)
+
+
+class AskRequest(StrictModel):
+    question: str = Field(min_length=2, max_length=1000)
+    max_citations: int = Field(default=4, ge=1, le=10)
+
+
+class CitationResponse(StrictModel):
+    source_id: str
+    external_id: str
+    title: str
+    kind: SourceKind
+    app_name: str | None
+    captured_at: str
+    quote: str
+    char_start: int
+    char_end: int
+    ocr_confidence: float | None
+    low_ocr_confidence: bool
+    injection_detected: bool
+    untrusted_envelope: str
+    score: float
+
+
+class AskResponse(StrictModel):
+    question: str
+    answered: bool
+    abstained: bool
+    answer: str
+    citations: list[CitationResponse]
+    warnings: list[str]
+    prompt_injections_detected: int
+    sources_searched: int
+    read_only: bool

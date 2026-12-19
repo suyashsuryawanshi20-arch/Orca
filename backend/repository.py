@@ -593,6 +593,148 @@ class OrcaRepository:
             ).fetchall()
             return [self._serialize_source(r, granted=bool(r["is_granted"])) for r in rows]
 
+    def list_active_corpus(self, user_id: str, now: datetime | None = None) -> list[dict[str, Any]]:
+        """Return latest non-expired extraction + spans for every granted source owned by `user_id`."""
+        cutoff = (now or _utc_now()).astimezone(timezone.utc)
+        entries: list[dict[str, Any]] = []
+        with self._lock:
+            sources = self._conn.execute(
+                """
+                SELECT s.* FROM sources s
+                INNER JOIN source_grants g
+                    ON g.source_id = s.id AND g.user_id = s.user_id AND g.revoked_at IS NULL
+                WHERE s.user_id = ?
+                ORDER BY s.updated_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+            for src in sources:
+                ext = self._conn.execute(
+                    """
+                    SELECT * FROM extractions
+                    WHERE source_id = ? AND user_id = ?
+                    ORDER BY captured_at DESC, rowid DESC
+                    LIMIT 1
+                    """,
+                    (src["id"], user_id),
+                ).fetchone()
+                if ext is None or _parse_iso(ext["expires_at"]) <= cutoff:
+                    continue
+                span_rows = self._conn.execute(
+                    "SELECT * FROM spans WHERE extraction_id = ? AND user_id = ? ORDER BY char_start ASC",
+                    (ext["id"], user_id),
+                ).fetchall()
+                entries.append(
+                    {
+                        "source": self._serialize_source(src, granted=True),
+                        "extraction_id": ext["id"],
+                        "extraction_text": ext["extraction_text"],
+                        "captured_at": ext["captured_at"],
+                        "expires_at": ext["expires_at"],
+                        "spans": [
+                            {
+                                "id": s["id"],
+                                "text": s["text"],
+                                "char_start": int(s["char_start"]),
+                                "char_end": int(s["char_end"]),
+                                "bbox": json.loads(s["bbox"]) if s["bbox"] else None,
+                                "ocr_confidence": s["ocr_confidence"],
+                            }
+                            for s in span_rows
+                        ],
+                    }
+                )
+        return entries
+
+    def import_text_file(
+        self,
+        user_id: str,
+        filename: str,
+        content: str,
+        *,
+        external_id: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Phase 2 safe read-only plain-text file importer (in-memory only, zero disk writes)."""
+        from backend.qa import build_line_spans
+
+        current = (now or _utc_now()).astimezone(timezone.utc)
+        ts = _iso(current)
+        ext_id = external_id or f"file:{uuid.uuid4()}"
+        spans = build_line_spans(content)
+        retention_days = self.get_retention_policy(user_id)["retention_days"]
+        expires_dt = current + timedelta(days=retention_days)
+        source_id = str(uuid.uuid4())
+        extraction_id = str(uuid.uuid4())
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO sources (
+                    id, user_id, external_id, kind, title, app_name, window_id,
+                    approved_rect, created_at, updated_at
+                ) VALUES (?, ?, ?, 'desktop_file', ?, 'Local File', NULL, NULL, ?, ?)
+                """,
+                (source_id, user_id, ext_id, filename, ts, ts),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO source_grants (id, user_id, source_id, approved_rect, granted_at, revoked_at)
+                VALUES (?, ?, ?, NULL, ?, NULL)
+                """,
+                (str(uuid.uuid4()), user_id, source_id, ts),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO extractions (
+                    id, user_id, source_id, extraction_text, ocr_engine,
+                    avg_confidence, captured_bounds, captured_at, expires_at
+                ) VALUES (?, ?, ?, ?, 'plain_text_import', NULL, NULL, ?, ?)
+                """,
+                (extraction_id, user_id, source_id, content, ts, _iso(expires_dt)),
+            )
+            stored_spans: list[dict[str, Any]] = []
+            for sp in spans:
+                sid = str(uuid.uuid4())
+                self._conn.execute(
+                    """
+                    INSERT INTO spans (id, user_id, extraction_id, text, char_start, char_end, bbox, ocr_confidence)
+                    VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)
+                    """,
+                    (sid, user_id, extraction_id, sp["text"], sp["char_start"], sp["char_end"]),
+                )
+                stored_spans.append({"id": sid, **sp})
+            self._insert_audit(
+                user_id=user_id,
+                source_id=source_id,
+                source_ref=source_id,
+                event_type="source_synced",
+                captured_bounds=None,
+                metadata={"kind": "desktop_file", "granted": True, "imported": True},
+                timestamp=ts,
+            )
+            self._insert_audit(
+                user_id=user_id,
+                source_id=source_id,
+                source_ref=source_id,
+                event_type="extraction_stored",
+                captured_bounds=None,
+                metadata={"extraction_id": extraction_id, "span_count": len(stored_spans)},
+                timestamp=ts,
+            )
+            self._conn.commit()
+        return {
+            "id": extraction_id,
+            "source_id": source_id,
+            "extraction_text": content,
+            "untrusted_envelope": wrap_untrusted_content(content, source_id=source_id, kind="desktop_file"),
+            "ocr_engine": "plain_text_import",
+            "avg_confidence": None,
+            "captured_bounds": None,
+            "captured_at": ts,
+            "expires_at": _iso(expires_dt),
+            "spans": stored_spans,
+        }
+
     def get_source_detail(self, user_id: str, source_id: str) -> dict[str, Any] | None:
         with self._lock:
             source = self._conn.execute(

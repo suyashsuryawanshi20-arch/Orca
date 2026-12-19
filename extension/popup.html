@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>ORCA — Read-Only Tab Capture</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="header">
+    <strong>ORCA</strong>
+    <span class="pill">Read-Only</span>
+  </div>
+  <p class="hint">Captures the active tab ONLY when you click the button below (C2). Zero background reading.</p>
+  <label for="backend-url">ORCA Backend URL</label>
+  <input id="backend-url" type="url" value="http://127.0.0.1:8765" />
+  <label for="token-input">Bearer Access Token (session memory only)</label>
+  <input id="token-input" type="password" placeholder="Paste 15-min JWT" autocomplete="off" />
+  <button id="capture-tab-btn" type="button">Capture This Tab</button>
+  <p id="status" class="status" role="status"></p>
+  <script src="popup.js"></script>
+</body>
+</html>
