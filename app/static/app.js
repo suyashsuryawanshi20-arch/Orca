@@ -271,24 +271,95 @@
     }
   });
 
+  function arrayBufferToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
   fileUploadInput.addEventListener("change", async () => {
     const file = fileUploadInput.files && fileUploadInput.files[0];
     if (!file) return;
     setBusy(true, "Importing...");
     try {
-      const content = await file.text();
-      await apiFetch("/v1/sources/import-file", {
-        method: "POST",
-        body: JSON.stringify({ filename: file.name, content }),
-      });
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".docx") || lowerName.endsWith(".csv")) {
+        const buf = await file.arrayBuffer();
+        const b64 = arrayBufferToBase64(buf);
+        const res = await apiFetch("/v1/sources/import-office", {
+          method: "POST",
+          body: JSON.stringify({ filename: file.name, content_base64: b64 }),
+        });
+        showToast("Imported Office file '" + file.name + "' (" + res.spans.length + " cited lines, read-only).");
+      } else {
+        const content = await file.text();
+        await apiFetch("/v1/sources/import-file", {
+          method: "POST",
+          body: JSON.stringify({ filename: file.name, content }),
+        });
+        showToast("Imported '" + file.name + "' (read-only, wrapped as untrusted data).");
+      }
       await loadSources();
-      showToast("Imported '" + file.name + "' (read-only, wrapped as untrusted data).");
       setBusy(false, "Ready");
     } catch (err) {
       showToast("Import failed: " + err.message);
       setBusy(false, "Error");
     } finally {
       fileUploadInput.value = "";
+    }
+  });
+
+  document.getElementById("scan-patterns-btn").addEventListener("click", async () => {
+    setBusy(true, "Analyzing...");
+    try {
+      const data = await apiFetch("/v1/claims");
+      const bubble = el("div", "msg msg-orca");
+      const badges = el("div", "inspector-meta");
+      badges.appendChild(el("span", "pill pill-safe", "Patterns & Claims"));
+      badges.appendChild(el("span", "pill pill-muted", data.sources_analyzed + " source(s)"));
+      badges.appendChild(el("span", "pill pill-muted", data.counts.table_row + " table rows"));
+      badges.appendChild(el("span", "pill pill-muted", data.counts.currency + " amounts"));
+      badges.appendChild(el("span", "pill pill-muted", data.counts.date + " dates"));
+      if (data.counts.low_ocr_warning > 0) {
+        badges.appendChild(el("span", "pill pill-danger", data.counts.low_ocr_warning + " low OCR"));
+      }
+      if (data.counts.injection_warning > 0) {
+        badges.appendChild(el("span", "pill pill-danger", data.counts.injection_warning + " injection blocked"));
+      }
+      bubble.appendChild(badges);
+
+      if (data.sheets_detected && data.sheets_detected.length > 0) {
+        bubble.appendChild(el("p", "msg-text", "Excel sheets detected: " + data.sheets_detected.join(", ")));
+      }
+      if (data.conflicts && data.conflicts.length > 0) {
+        const list = el("div", "alert-list");
+        for (const c of data.conflicts) {
+          list.appendChild(el("div", "alert-box", "Conflict: " + c.message));
+        }
+        bubble.appendChild(list);
+      }
+      if (data.claims && data.claims.length > 0) {
+        const citRow = el("div", "citation-row");
+        for (const cl of data.claims.slice(0, 12)) {
+          const btn = el("button", "cit-btn", cl.pattern_type + ": " + cl.value);
+          btn.type = "button";
+          btn.addEventListener("click", () => inspectSource(cl.source_id, cl.char_start, cl.char_end));
+          citRow.appendChild(btn);
+        }
+        bubble.appendChild(citRow);
+      } else {
+        bubble.appendChild(el("p", "muted-sm", "No structured patterns found yet."));
+      }
+      chatMessages.appendChild(bubble);
+      chatMessages.scrollTop = chatMessages.scrollHeight;
+      setBusy(false, "Ready");
+    } catch (err) {
+      showToast("Pattern scan failed: " + err.message);
+      setBusy(false, "Error");
     }
   });
 

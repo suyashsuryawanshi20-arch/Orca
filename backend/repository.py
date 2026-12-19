@@ -653,9 +653,10 @@ class OrcaRepository:
         content: str,
         *,
         external_id: str | None = None,
+        engine: str = "plain_text_import",
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        """Phase 2 safe read-only plain-text file importer (in-memory only, zero disk writes)."""
+        """Phase 2 safe read-only file/Office importer (in-memory only, zero disk writes)."""
         from backend.qa import build_line_spans
 
         current = (now or _utc_now()).astimezone(timezone.utc)
@@ -672,9 +673,9 @@ class OrcaRepository:
                 INSERT INTO sources (
                     id, user_id, external_id, kind, title, app_name, window_id,
                     approved_rect, created_at, updated_at
-                ) VALUES (?, ?, ?, 'desktop_file', ?, 'Local File', NULL, NULL, ?, ?)
+                ) VALUES (?, ?, ?, 'desktop_file', ?, ?, NULL, NULL, ?, ?)
                 """,
-                (source_id, user_id, ext_id, filename, ts, ts),
+                (source_id, user_id, ext_id, filename, engine, ts, ts),
             )
             self._conn.execute(
                 """
@@ -688,9 +689,9 @@ class OrcaRepository:
                 INSERT INTO extractions (
                     id, user_id, source_id, extraction_text, ocr_engine,
                     avg_confidence, captured_bounds, captured_at, expires_at
-                ) VALUES (?, ?, ?, ?, 'plain_text_import', NULL, NULL, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)
                 """,
-                (extraction_id, user_id, source_id, content, ts, _iso(expires_dt)),
+                (extraction_id, user_id, source_id, content, engine, ts, _iso(expires_dt)),
             )
             stored_spans: list[dict[str, Any]] = []
             for sp in spans:
@@ -709,7 +710,7 @@ class OrcaRepository:
                 source_ref=source_id,
                 event_type="source_synced",
                 captured_bounds=None,
-                metadata={"kind": "desktop_file", "granted": True, "imported": True},
+                metadata={"kind": "desktop_file", "granted": True, "imported": True, "engine": engine},
                 timestamp=ts,
             )
             self._insert_audit(
@@ -727,7 +728,7 @@ class OrcaRepository:
             "source_id": source_id,
             "extraction_text": content,
             "untrusted_envelope": wrap_untrusted_content(content, source_id=source_id, kind="desktop_file"),
-            "ocr_engine": "plain_text_import",
+            "ocr_engine": engine,
             "avg_confidence": None,
             "captured_bounds": None,
             "captured_at": ts,

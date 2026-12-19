@@ -5,6 +5,8 @@ Run with: `uvicorn backend.app:create_app --factory`
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -40,6 +42,7 @@ from backend.models import (
     ExtractionResponse,
     ExtractRequest,
     ImportFileRequest,
+    ImportOfficeRequest,
     LocalSessionRequest,
     LocalSessionResponse,
     RefreshTokenRequest,
@@ -51,6 +54,8 @@ from backend.models import (
     SourceSyncItem,
     SourcesSyncRequest,
 )
+from backend.office_parser import OfficeParseError, parse_office_bytes
+from backend.patterns import extract_claims_and_patterns
 from backend.qa import answer_from_corpus, build_line_spans
 from backend.repository import (
     BoundsViolationError,
@@ -362,6 +367,39 @@ def create_app(
             content=payload.content,
             external_id=payload.external_id,
         )
+
+    @app.post("/v1/sources/import-office", response_model=ExtractionResponse)
+    def import_office_source(
+        payload: ImportOfficeRequest,
+        user_id: str = Depends(get_current_user_id),
+        db: OrcaRepository = Depends(get_repo),
+    ) -> dict[str, object]:
+        try:
+            raw_bytes = base64.b64decode(payload.content_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid base64 payload",
+            ) from exc
+        try:
+            parsed = parse_office_bytes(pathlib.Path(payload.filename).name, raw_bytes)
+        except OfficeParseError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return db.import_text_file(
+            user_id=user_id,
+            filename=pathlib.Path(payload.filename).name,
+            content=parsed["text"],
+            external_id=payload.external_id,
+            engine=parsed["engine"],
+        )
+
+    @app.get("/v1/claims")
+    def list_claims_and_patterns(
+        user_id: str = Depends(get_current_user_id),
+        db: OrcaRepository = Depends(get_repo),
+    ) -> dict[str, object]:
+        corpus = db.list_active_corpus(user_id=user_id)
+        return extract_claims_and_patterns(corpus)
 
     @app.post("/v1/ask", response_model=AskResponse)
     def ask_orca(

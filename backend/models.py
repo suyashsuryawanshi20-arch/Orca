@@ -234,6 +234,12 @@ class ImportFileRequest(StrictModel):
     external_id: str | None = Field(default=None, max_length=256)
 
 
+class ImportOfficeRequest(StrictModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content_base64: str = Field(min_length=1, max_length=7_500_000)
+    external_id: str | None = Field(default=None, max_length=256)
+
+
 class AskRequest(StrictModel):
     question: str = Field(min_length=2, max_length=1000)
     max_citations: int = Field(default=4, ge=1, le=10)
